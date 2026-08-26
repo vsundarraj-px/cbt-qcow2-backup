@@ -1,0 +1,46 @@
+# The two objects the backup Job depends on, created before it is scheduled.
+#
+# Substitute: NAMESPACE, SNAPSHOT_NAME, SOURCE_PVC, SNAPSHOT_CLASS, TEMP_PVC,
+# STORAGE_CLASS, VOLUME_SIZE.
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: ${SNAPSHOT_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/managed-by: cbt-qcow2-backup
+    cbt.purestorage.com/source-pvc: ${SOURCE_PVC}
+spec:
+  volumeSnapshotClassName: ${SNAPSHOT_CLASS}
+  source:
+    persistentVolumeClaimName: ${SOURCE_PVC}
+---
+# The snapshot re-materialised as a block device we can actually read.
+#
+# volumeMode MUST be Block and MUST match the source. A Filesystem-mode PVC here
+# would give us a mounted filesystem instead of a device, and the byte offsets in
+# the CBT stream would be meaningless.
+#
+# resources.requests.storage MUST equal the source volume's capacity. A larger
+# request produces a device bigger than volume_capacity_bytes and the emitter
+# will refuse to run rather than write at ambiguous offsets.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ${TEMP_PVC}
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/managed-by: cbt-qcow2-backup
+spec:
+  storageClassName: ${STORAGE_CLASS}
+  volumeMode: Block
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: ${VOLUME_SIZE}
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: ${SNAPSHOT_NAME}

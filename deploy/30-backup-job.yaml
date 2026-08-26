@@ -1,0 +1,118 @@
+# Backup Job.
+#
+# Substitute: NAMESPACE, SNAPSHOT_NAME, SOURCE_PVC, TEMP_PVC, BACKUP_SET, IMAGE.
+# deploy/run-backup.sh does this with envsubst and creates the snapshot and the
+# temp PVC first -- this Job assumes both already exist.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cbt-backup-${SNAPSHOT_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: cbt-backup
+spec:
+  backoffLimit: 0          # a retry would re-read the whole delta; re-run deliberately
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cbt-backup
+    spec:
+      restartPolicy: Never
+      serviceAccountName: cbt-backup
+
+      securityContext:
+        # The kubelet creates block device nodes owned by root, and fsGroup does
+        # not apply to block volumes. This is the only privilege needed --
+        # qemu-nbd serves on a unix socket, so no /dev/nbdX and no nbd module.
+        runAsUser: 0
+        runAsNonRoot: false
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: cbt-backup
+          image: ${IMAGE}
+          imagePullPolicy: IfNotPresent
+          args:
+            - backup
+            - --device=/data
+            - --scratch=/scratch
+            - --snapshot=${SNAPSHOT_NAME}
+            - --source-pvc=${SOURCE_PVC}
+            - --backup-set=${BACKUP_SET}
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Passed explicitly so iterator.Args does not need a
+            # SelfSubjectReview to discover our identity -- one fewer RBAC verb.
+            - name: POD_SERVICE_ACCOUNT
+              value: cbt-backup
+
+            - name: S3_ENDPOINT
+              value: ${S3_ENDPOINT}
+            - name: S3_BUCKET
+              value: ${S3_BUCKET}
+            - name: S3_PREFIX
+              value: cbt-backups
+            - name: S3_INSECURE
+              value: "${S3_INSECURE}"
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: s3-creds
+                  key: S3_ACCESS_KEY
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: s3-creds
+                  key: S3_SECRET_KEY
+
+          # THIS is the block-mode attachment. volumeDevices, not volumeMounts:
+          # the PVC appears as a raw device node at /data with no filesystem.
+          volumeDevices:
+            - name: source
+              devicePath: /data
+
+          volumeMounts:
+            - name: scratch
+              mountPath: /scratch
+            - name: tmp
+              mountPath: /tmp
+
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+
+      volumes:
+        # The temp PVC provisioned from the VolumeSnapshot, NOT the live source
+        # PVC. Reading the live volume would pair extent boundaries from time T
+        # with byte contents from time T+n.
+        - name: source
+          persistentVolumeClaim:
+            claimName: ${TEMP_PVC}
+            readOnly: true
+
+        # Must hold the largest single delta -- or a whole full backup, sparse.
+        # Swap for a PVC if emptyDir on the node is too small.
+        - name: scratch
+          emptyDir:
+            sizeLimit: 50Gi
+
+        - name: tmp
+          emptyDir: {}

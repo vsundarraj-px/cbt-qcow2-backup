@@ -1,0 +1,24 @@
+# Build output
+/bin/
+# Anchored to the root so it matches a stray `go build` binary here, NOT the
+# cmd/cbt-backup/ source package.
+/cbt-backup
+
+# Go build / test artifacts
+*.exe
+*.test
+*.out
+*.prof
+coverage.txt
+
+# Local scratch / runtime working dirs
+/scratch/
+*.qcow2
+
+# Editor / OS cruft
+*.swp
+*.swo
+.DS_Store
+
+# Note: vendor/ is committed on purpose (the image build runs `go mod download`
+# against a vendored tree); do NOT ignore it.

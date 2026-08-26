@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://purestorage.com/schemas/cbt-qcow2-backup/manifest/v1.json",
+  "title": "Backup set manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "backupSetID",
+    "sourceNamespace",
+    "sourcePVC",
+    "csiDriver",
+    "volumeCapacityBytes",
+    "clusterSizeBytes",
+    "entries",
+    "updatedAt"
+  ],
+  "properties": {
+    "apiVersion": { "const": "cbt-qcow2-backup/v1" },
+    "backupSetID": { "type": "string", "minLength": 1 },
+    "sourceNamespace": { "type": "string", "minLength": 1 },
+    "sourcePVC": { "type": "string", "minLength": 1 },
+    "csiDriver": { "type": "string", "minLength": 1 },
+    "volumeCapacityBytes": { "type": "integer", "exclusiveMinimum": 0 },
+    "clusterSizeBytes": { "type": "integer", "enum": [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152] },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/entry" }
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index", "kind", "objectKey", "snapshotNamespace", "snapshotName",
+        "snapshotHandle", "volumeCapacityBytes", "blockMetadataType",
+        "extentCount", "bytesFromCBT", "bytesWritten", "zeroBytes",
+        "objectSizeBytes", "sha256", "createdAt"
+      ],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "kind": { "enum": ["full", "incremental"] },
+        "objectKey": { "type": "string", "minLength": 1 },
+        "parentIndex": { "type": "integer", "minimum": 0 },
+        "snapshotNamespace": { "type": "string", "minLength": 1 },
+        "snapshotName": { "type": "string", "minLength": 1 },
+        "snapshotHandle": { "type": "string", "minLength": 1 },
+        "baseSnapshotHandle": { "type": "string" },
+        "volumeCapacityBytes": { "type": "integer", "exclusiveMinimum": 0 },
+        "blockMetadataType": { "enum": ["FIXED_LENGTH", "VARIABLE_LENGTH"] },
+        "extentCount": { "type": "integer", "minimum": 0 },
+        "bytesFromCBT": { "type": "integer", "minimum": 0 },
+        "bytesWritten": { "type": "integer", "minimum": 0 },
+        "zeroBytes": { "type": "integer", "minimum": 0 },
+        "objectSizeBytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "qemuVersion": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "full" } } },
+          "then": {
+            "properties": { "index": { "const": 0 } },
+            "not": { "required": ["parentIndex"] }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "incremental" } } },
+          "then": {
+            "required": ["parentIndex", "baseSnapshotHandle"],
+            "properties": {
+              "index": { "minimum": 1 },
+              "baseSnapshotHandle": { "minLength": 1 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
