@@ -59,6 +59,12 @@ spec:
             # SelfSubjectReview to discover our identity -- one fewer RBAC verb.
             - name: POD_SERVICE_ACCOUNT
               value: cbt-backup
+            # Codec applied to the qcow2 before upload: zstd | none. The image is
+            # compressed as an opaque blob, so its explicit zero clusters survive
+            # intact -- qcow2-native `convert -c` would collapse them into holes
+            # and a rebased delta would then read stale parent data.
+            - name: CBT_COMPRESS
+              value: "${COMPRESS}"
 
             - name: S3_ENDPOINT
               value: ${S3_ENDPOINT}

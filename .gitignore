@@ -20,5 +20,8 @@ coverage.txt
 *.swo
 .DS_Store
 
+/deploy/41-restore-job-nfs.yaml
+/deploy/run-backup-nfs.sh
+
 # Note: vendor/ is committed on purpose (the image build runs `go mod download`
 # against a vendored tree); do NOT ignore it.

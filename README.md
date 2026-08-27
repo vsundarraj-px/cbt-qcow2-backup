@@ -17,6 +17,12 @@ If the driver has no `SnapshotMetadataService` (no CBT), we fall back to reading
 the whole device — a full backup — instead of failing. `--require-cbt` turns the
 fallback off. See [`DESIGN.md`](./DESIGN.md) §4.1.
 
+Each object is zstd-compressed before upload (`--compress zstd`, the default;
+`none` to disable). The qcow2 is already sparse and zeroed; zstd compresses the
+allocated data and metadata on top. Compression is applied to the finished file
+as an opaque blob, **not** with qcow2-native compression — see
+[`DESIGN.md`](./DESIGN.md) §5.7 for why that distinction is a correctness one.
+
 ```
 VolumeSnapshot ──► temp block PVC ──► /data
                                         │  pread(extents from CBT)

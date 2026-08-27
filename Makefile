@@ -24,6 +24,6 @@ image:
 # Checked in the Dockerfile too; this target is for a local dev box.
 verify-qemu:
 	@qemu-img --version | head -1
-	@qemu-img --version | awk '{print $$3}' | awk -F. \
-		'$$1 < 6 || ($$1 == 6 && $$2 < 2) { print "qemu too old (need >= 6.2)"; exit 1 }'
+	@qemu-img --version | head -n1 | awk '{print $$3}' | awk -F. \
+		'{ if ($$1 < 6 || ($$1 == 6 && $$2 < 2)) { print "qemu too old (need >= 6.2)"; exit 1 } }'
 	@echo "qemu ok"

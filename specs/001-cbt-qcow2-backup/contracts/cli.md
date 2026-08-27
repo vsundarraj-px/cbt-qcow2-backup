@@ -33,6 +33,7 @@ Reads a snapshot's data from a block device and appends one entry to a backup se
 | `--max-results` | | `0` | `max_results` per CBT stream message; 0 = driver decides |
 | `--literal-zeroes` | | `false` | Write real zero buffers instead of `WRITE_ZEROES\|NO_HOLE` |
 | `--require-cbt` | `CBT_REQUIRE` | `false` | Fail (exit 3) if the driver has no `SnapshotMetadataService`, instead of falling back to a full device scan |
+| `--compress` | `CBT_COMPRESS` | `zstd` | Compress the qcow2 object before upload: `zstd` or `none`. Applied to the finished file as a blob; a compressed object's key ends `.qcow2.zst` and its manifest entry records `compressionType: zstd` |
 | `--store` | `CBT_STORE` | `s3` | Backup store backend: `s3` or `nfs` |
 | `--s3-endpoint` | `S3_ENDPOINT` | *required for `s3`* | e.g. `s3.amazonaws.com` or `minio.default:9000` |
 | `--s3-bucket` | `S3_BUCKET` | *required for `s3`* | |
@@ -55,7 +56,7 @@ S3 writes it in a single `PutObject`. Neither ever exposes a half-written object
   "result": "ok",
   "kind": "incremental",
   "index": 2,
-  "objectKey": "cbt-backups/db-pvc-a1b2c3d4/002-incr.qcow2",
+  "objectKey": "00002-incr.qcow2.zst",
   "snapshotName": "snap-2",
   "snapshotHandle": "snapid-8f2e...",
   "baseSnapshotHandle": "snapid-4c19...",
@@ -64,7 +65,9 @@ S3 writes it in a single `PutObject`. Neither ever exposes a half-written object
   "bytesFromCBT": 121634816,
   "bytesWritten": 118489088,
   "zeroBytes": 3145728,
-  "objectSizeBytes": 119275520,
+  "imageSizeBytes": 119275520,
+  "objectSizeBytes": 41156608,
+  "compressionType": "zstd",
   "sha256": "e3b0c442...",
   "durationSeconds": 41.2
 }

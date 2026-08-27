@@ -93,6 +93,15 @@ spec:
 
         # Restore must hold the ENTIRE chain locally, not just one delta.
         # A long chain needs correspondingly more scratch than a backup does.
+        #
+        # Compressed objects raise the bar again: each entry is downloaded as a
+        # .zst and decompressed beside itself before the .zst is dropped, so the
+        # peak is the whole chain DECOMPRESSED plus the largest single object.
+        # Size this from the manifest's imageSizeBytes, NOT objectSizeBytes --
+        # with zstd the latter is the compressed size and will undercount, and
+        # running the emptyDir out of space fails the restore mid-chain.
+        # There is no --compress flag on restore: each entry carries its own
+        # compressionType and is decoded accordingly, so mixed chains just work.
         - name: scratch
           emptyDir:
             sizeLimit: 200Gi

@@ -128,6 +128,8 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 		"write real zero buffers instead of WRITE_ZEROES|NO_HOLE (fallback for an untrusted qemu build)")
 	fs.BoolVar(&cfg.RequireCBT, "require-cbt", envBool("CBT_REQUIRE", false),
 		"fail if the driver has no SnapshotMetadataService instead of falling back to a full device scan")
+	fs.StringVar(&cfg.Compression, "compress", env("CBT_COMPRESS", "zstd"),
+		"compress the qcow2 object before upload: zstd | none")
 
 	store := addStoreFlags(fs)
 	_ = fs.Parse(argv)
@@ -145,6 +147,14 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 	// iterator.Args.Validate rejects one without the other.
 	if cfg.SANamespace == "" {
 		cfg.SANamespace = cfg.Namespace
+	}
+
+	switch cfg.Compression {
+	case "", "none":
+		cfg.Compression = "none"
+	case "zstd":
+	default:
+		return nil, fmt.Errorf("--compress must be zstd or none, got %q", cfg.Compression)
 	}
 
 	restCfg, err := kubeConfig()

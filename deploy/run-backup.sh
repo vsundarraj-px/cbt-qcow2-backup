@@ -22,6 +22,7 @@ IMAGE="${IMAGE:-ghcr.io/you/cbt-backup:dev}"
 S3_ENDPOINT="${S3_ENDPOINT:-minio.default.svc:9000}"
 S3_BUCKET="${S3_BUCKET:-backups}"
 S3_INSECURE="${S3_INSECURE:-true}"
+COMPRESS="${COMPRESS:-zstd}"
 TIMEOUT="${TIMEOUT:-30m}"
 
 while [[ $# -gt 0 ]]; do
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
     --backup-set) BACKUP_SET="$2"; shift 2 ;;
     --namespace)  NAMESPACE="$2";  shift 2 ;;
     --image)      IMAGE="$2";      shift 2 ;;
+    --compress)   COMPRESS="$2";   shift 2 ;;
     --full)       FULL="--full";   shift ;;
     *) echo "unknown flag: $1" >&2; exit 2 ;;
   esac
@@ -37,6 +39,12 @@ done
 
 [[ -n "$SOURCE_PVC"  ]] || { echo "--pvc is required" >&2; exit 2; }
 [[ -n "$BACKUP_SET"  ]] || { echo "--backup-set is required" >&2; exit 2; }
+
+# Rejected here rather than in the pod: a typo would otherwise cost a snapshot, a
+# temp PVC and a Job before the binary rejects it on startup. An empty value is
+# safe either way -- the binary falls back to zstd -- but it is not a valid flag.
+[[ "$COMPRESS" == "zstd" || "$COMPRESS" == "none" ]] || {
+  echo "--compress must be zstd or none, got '$COMPRESS'" >&2; exit 2; }
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 SNAPSHOT_NAME="cbt-${BACKUP_SET}-${STAMP}"
@@ -63,7 +71,8 @@ cleanup() {
 trap cleanup EXIT
 
 export NAMESPACE SNAPSHOT_NAME SOURCE_PVC SNAPSHOT_CLASS TEMP_PVC \
-       STORAGE_CLASS VOLUME_SIZE BACKUP_SET IMAGE S3_ENDPOINT S3_BUCKET S3_INSECURE
+       STORAGE_CLASS VOLUME_SIZE BACKUP_SET IMAGE S3_ENDPOINT S3_BUCKET S3_INSECURE \
+       COMPRESS
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -77,7 +86,7 @@ kubectl -n "$NAMESPACE" wait --for=jsonpath='{.status.readyToUse}'=true \
 # Most CSI drivers use WaitForFirstConsumer, so the PVC stays Pending until the
 # Job pod is scheduled. Do not wait for Bound here -- it would deadlock.
 
-echo "--- launching backup job"
+echo "--- launching backup job (compression: $COMPRESS)"
 JOB_YAML="$(envsubst < "$DIR/30-backup-job.yaml")"
 if [[ -n "$FULL" ]]; then
   JOB_YAML="$(printf '%s\n' "$JOB_YAML" | sed "s|- --backup-set=|- $FULL\n            - --backup-set=|")"

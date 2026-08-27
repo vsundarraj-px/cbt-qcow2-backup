@@ -51,7 +51,15 @@ type Entry struct {
 	BytesWritten        int64  `json:"bytesWritten"`
 	ZeroBytes           int64  `json:"zeroBytes"`
 
-	ObjectSizeBytes int64     `json:"objectSizeBytes"`
+	// ImageSizeBytes is the size of the qcow2 image on disk before compression.
+	// ObjectSizeBytes is the size of the stored object, and SHA256 is its hash --
+	// so for a compressed entry both describe the compressed blob that was
+	// uploaded, which is exactly what GetFileVerified checks on download.
+	ImageSizeBytes  int64 `json:"imageSizeBytes,omitempty"`
+	ObjectSizeBytes int64 `json:"objectSizeBytes"`
+	// CompressionType is the codec applied to the object: "" (none) or "zstd".
+	// Restore decompresses accordingly before rebuilding the chain.
+	CompressionType string    `json:"compressionType,omitempty"`
 	SHA256          string    `json:"sha256"`
 	QemuVersion     string    `json:"qemuVersion,omitempty"`
 	CreatedAt       time.Time `json:"createdAt"`

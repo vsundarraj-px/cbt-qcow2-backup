@@ -13,6 +13,7 @@ import (
 	"github.com/kubernetes-csi/external-snapshot-metadata/pkg/api"
 	"github.com/kubernetes-csi/external-snapshot-metadata/pkg/iterator"
 
+	"github.com/purestorage/cbt-qcow2-backup/internal/compress"
 	"github.com/purestorage/cbt-qcow2-backup/internal/emitter"
 	"github.com/purestorage/cbt-qcow2-backup/internal/k8s"
 	"github.com/purestorage/cbt-qcow2-backup/internal/manifest"
@@ -59,6 +60,12 @@ type Config struct {
 	// are mandatory and a silent full-size read would be unacceptable.
 	RequireCBT bool
 
+	// Compression is the codec applied to the qcow2 object before upload:
+	// "zstd" (default) or "none". It compresses the finished file as an opaque
+	// blob, so the qcow2's zero clusters are preserved exactly (see the
+	// internal/compress package for why qcow2-native compression is unsafe here).
+	Compression string
+
 	Clients iterator.Clients
 	Snaps   snapclient.Interface
 	Store   objstore.Store
@@ -80,7 +87,9 @@ type Result struct {
 	BytesFromCBT        int64   `json:"bytesFromCBT"`
 	BytesWritten        int64   `json:"bytesWritten"`
 	ZeroBytes           int64   `json:"zeroBytes"`
+	ImageSizeBytes      int64   `json:"imageSizeBytes"`
 	ObjectSizeBytes     int64   `json:"objectSizeBytes"`
+	CompressionType     string  `json:"compressionType,omitempty"`
 	SHA256              string  `json:"sha256"`
 	DurationSeconds     float64 `json:"durationSeconds"`
 }
@@ -301,14 +310,39 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	stopped = true
 
-	// ---- Verify, upload, commit -----------------------------------------
+	// ---- Verify, compress, upload, commit -------------------------------
 	if err := qemu.Check(ctx, localPath); err != nil {
 		return nil, fmt.Errorf("produced image failed qemu-img check: %w", err)
 	}
 	qemuVer, _ := qemu.Version(ctx)
 
-	objKey := cfg.Store.Key(cfg.BackupSetID, objName)
-	size, sum, err := cfg.Store.PutFile(ctx, objKey, localPath)
+	imageSize, err := fileSize(localPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// Compress the finished qcow2 as an opaque blob if requested. The image is
+	// already sparse and carries explicit zero clusters; zstd shrinks the
+	// allocated data and metadata on top without disturbing that structure --
+	// unlike qcow2-native compression, which would (see internal/compress).
+	uploadName := objName
+	uploadPath := localPath
+	compression := ""
+	if cfg.Compression == compress.Name {
+		uploadName = objName + ".zst"
+		uploadPath = filepath.Join(cfg.ScratchDir, uploadName)
+		csize, err := compress.Compress(ctx, localPath, uploadPath)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(uploadPath)
+		compression = compress.Name
+		log.Info("compressed", "codec", compression,
+			"imageBytes", imageSize, "objectBytes", csize, "ratio", ratio(imageSize, csize))
+	}
+
+	objKey := cfg.Store.Key(cfg.BackupSetID, uploadName)
+	size, sum, err := cfg.Store.PutFile(ctx, objKey, uploadPath)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +368,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	entry := manifest.Entry{
 		Index:               index,
 		Kind:                kind,
-		ObjectKey:           objName,
+		ObjectKey:           uploadName,
 		ParentIndex:         parentIndex,
 		SnapshotNamespace:   cfg.Namespace,
 		SnapshotName:        ref.Name,
@@ -346,7 +380,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		BytesFromCBT:        stats.BytesFromCBT,
 		BytesWritten:        stats.BytesWritten,
 		ZeroBytes:           stats.ZeroBytes,
+		ImageSizeBytes:      imageSize,
 		ObjectSizeBytes:     size,
+		CompressionType:     compression,
 		SHA256:              sum,
 		QemuVersion:         qemuVer,
 		CreatedAt:           time.Now().UTC(),
@@ -368,7 +404,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		Index:  index,
 		// The bare name, matching Entry.ObjectKey, so a consumer can feed it
 		// back through Store.Key() without double-prefixing.
-		ObjectKey:           objName,
+		ObjectKey:           uploadName,
 		SnapshotName:        ref.Name,
 		SnapshotHandle:      ref.Handle,
 		BaseSnapshotHandle:  baseHandle,
@@ -378,7 +414,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		BytesFromCBT:        stats.BytesFromCBT,
 		BytesWritten:        stats.BytesWritten,
 		ZeroBytes:           stats.ZeroBytes,
+		ImageSizeBytes:      imageSize,
 		ObjectSizeBytes:     size,
+		CompressionType:     compression,
 		SHA256:              sum,
 		DurationSeconds:     time.Since(start).Seconds(),
 	}, nil
@@ -400,6 +438,22 @@ func cbtAvailable(ctx context.Context, c iterator.Clients, driver string) (bool,
 	default:
 		return false, fmt.Errorf("check SnapshotMetadataService %q: %w", driver, err)
 	}
+}
+
+func fileSize(path string) (int64, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, fmt.Errorf("stat %s: %w", path, err)
+	}
+	return fi.Size(), nil
+}
+
+// ratio is compressed/original as a percentage string, for logging only.
+func ratio(orig, compressed int64) string {
+	if orig <= 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.1f%%", 100*float64(compressed)/float64(orig))
 }
 
 func blockMetadataTypeName(t api.BlockMetadataType) string {

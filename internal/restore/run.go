@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/purestorage/cbt-qcow2-backup/internal/compress"
 	"github.com/purestorage/cbt-qcow2-backup/internal/emitter"
 	"github.com/purestorage/cbt-qcow2-backup/internal/objstore"
 	"github.com/purestorage/cbt-qcow2-backup/internal/qemu"
@@ -99,7 +101,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 	var downloaded int64
 	for i, e := range chain {
-		local[i] = filepath.Join(cfg.ScratchDir, e.ObjectKey)
+		dlPath := filepath.Join(cfg.ScratchDir, e.ObjectKey)
+		local[i] = dlPath
 		key := cfg.Store.Key(cfg.BackupSetID, e.ObjectKey)
 
 		want := e.SHA256
@@ -107,10 +110,30 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			want = ""
 			log.Warn("checksum verification disabled for this object", "key", key)
 		}
-		if err := cfg.Store.GetFileVerified(ctx, key, local[i], want); err != nil {
+		// The checksum is over the stored object -- the compressed blob for a
+		// compressed entry -- so it is verified before we decompress.
+		if err := cfg.Store.GetFileVerified(ctx, key, dlPath, want); err != nil {
 			return nil, err
 		}
 		downloaded += e.ObjectSizeBytes
+
+		switch e.CompressionType {
+		case "":
+			// stored uncompressed; nothing to do
+		case compress.Name:
+			qcowPath := strings.TrimSuffix(dlPath, ".zst")
+			if qcowPath == dlPath {
+				qcowPath = dlPath + ".qcow2" // key lacked the expected suffix
+			}
+			if err := compress.Decompress(ctx, dlPath, qcowPath); err != nil {
+				return nil, err
+			}
+			_ = os.Remove(dlPath)
+			local[i] = qcowPath
+			log.Info("decompressed", "key", key, "codec", e.CompressionType, "index", e.Index)
+		default:
+			return nil, fmt.Errorf("entry %d has unsupported compressionType %q", e.Index, e.CompressionType)
+		}
 		log.Info("downloaded", "key", key, "bytes", e.ObjectSizeBytes, "index", e.Index)
 	}
 
