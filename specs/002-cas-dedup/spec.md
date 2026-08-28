@@ -25,7 +25,8 @@ Instead of one qcow2 object per backup, a CAS backup produces:
 
 ## 2. Requirements (the seven, verbatim intent)
 
-1. **Chunk 256 KiB** (efficient default, `--chunk-size` configurable, immutable per set);
+1. **Chunk 256 KiB** (efficient default, `--dedup-chunk-size` configurable, immutable
+   per set — distinct from the qcow2 path's `--chunk-size`/NBD request size);
    **packing 128 MiB–512 MiB** (`--pack-size`, configurable).
 2. **Bloom filter enabled** for dedup lookups.
 3. **`dd` full-device path** for a StorageClass whose driver has no

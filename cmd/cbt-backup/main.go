@@ -130,6 +130,14 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 		"fail if the driver has no SnapshotMetadataService instead of falling back to a full device scan")
 	fs.StringVar(&cfg.Compression, "compress", env("CBT_COMPRESS", "zstd"),
 		"compress the qcow2 object before upload: zstd | none")
+	fs.StringVar(&cfg.Format, "format", env("CBT_FORMAT", "qcow2"),
+		"backup format: qcow2 | cas (content-addressed dedup, specs/002-cas-dedup)")
+	fs.Int64Var(&cfg.DedupChunkSize, "dedup-chunk-size", int64(envInt("CBT_DEDUP_CHUNK_SIZE", 256<<10)),
+		"cas: dedup chunk size, immutable per backup set (distinct from --chunk-size / NBD request size)")
+	fs.Int64Var(&cfg.PackSize, "pack-size", int64(envInt("CBT_PACK_SIZE", 256<<20)),
+		"cas: target pack object size (clamped 128-512 MiB)")
+	fs.BoolVar(&cfg.Bloom, "bloom", envBool("CBT_BLOOM", true),
+		"cas: enable the Bloom filter dedup accelerator")
 
 	store := addStoreFlags(fs)
 	_ = fs.Parse(argv)
@@ -155,6 +163,23 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 	case "zstd":
 	default:
 		return nil, fmt.Errorf("--compress must be zstd or none, got %q", cfg.Compression)
+	}
+
+	switch cfg.Format {
+	case "", "qcow2":
+		cfg.Format = "qcow2"
+	case "cas":
+		if cfg.DedupChunkSize <= 0 {
+			return nil, fmt.Errorf("--dedup-chunk-size must be > 0")
+		}
+		const minPack, maxPack = 128 << 20, 512 << 20
+		if cfg.PackSize < minPack || cfg.PackSize > maxPack {
+			return nil, fmt.Errorf("--pack-size must be between %d and %d bytes", minPack, maxPack)
+		}
+		// T002: flags are wired; the cas backup path is not built yet.
+		return nil, fmt.Errorf("format cas is not yet implemented (specs/002-cas-dedup)")
+	default:
+		return nil, fmt.Errorf("--format must be qcow2 or cas, got %q", cfg.Format)
 	}
 
 	restCfg, err := kubeConfig()

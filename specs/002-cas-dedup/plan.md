@@ -65,7 +65,7 @@ hidden. Recipe entries are written in chunk-index order (buffered/sorted).
 | Flag | Env | Default | Meaning |
 |---|---|---|---|
 | `--format` | `CBT_FORMAT` | `qcow2` | `qcow2` or `cas` |
-| `--chunk-size` | `CBT_CHUNK_SIZE` | `262144` | CAS chunk size (immutable per set) |
+| `--dedup-chunk-size` | `CBT_DEDUP_CHUNK_SIZE` | `262144` | CAS dedup chunk size (immutable per set); distinct from the qcow2 path's `--chunk-size` (NBD request size) |
 | `--pack-size` | `CBT_PACK_SIZE` | `268435456` | CAS pack target (clamp 128–512 MiB) |
 | `--bloom` | `CBT_BLOOM` | `true` | enable the Bloom filter accelerator |
 

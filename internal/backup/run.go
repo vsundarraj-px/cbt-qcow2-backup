@@ -66,6 +66,14 @@ type Config struct {
 	// internal/compress package for why qcow2-native compression is unsafe here).
 	Compression string
 
+	// Format selects the backup format: "qcow2" (default) or "cas" (the
+	// content-addressed dedup format, specs/002-cas-dedup). The fields below
+	// apply only to the cas format.
+	Format         string
+	DedupChunkSize int64 // cas dedup chunk size, immutable per backup set
+	PackSize       int64 // cas target pack object size
+	Bloom          bool  // cas: enable the Bloom filter dedup accelerator
+
 	Clients iterator.Clients
 	Snaps   snapclient.Interface
 	Store   objstore.Store
