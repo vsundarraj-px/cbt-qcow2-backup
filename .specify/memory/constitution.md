@@ -1,6 +1,6 @@
 # Constitution — cbt-qcow2-backup
 
-Version 1.0.0 · Ratified 2026-08-26
+Version 1.1.0 · Ratified 2026-08-26 · Amended 2026-08-28 (principle II, for specs/002-cas-dedup)
 
 These principles are checked at the Constitution Check gate in `plan.md`. A plan that
 violates one must either be changed or record an explicit, justified exception in the
@@ -15,9 +15,19 @@ an extent we could not read must abort the backup, never be skipped.
 
 ## II. Do not reimplement the image format
 
-qcow2 cluster allocation, refcount tables, zero-clusters and backing-chain resolution are
-delegated to QEMU without exception. This project speaks NBD and manages a manifest.
-Any proposal to write qcow2 structures directly is rejected.
+On the **qcow2** path, cluster allocation, refcount tables, zero-clusters and backing-chain
+resolution are delegated to QEMU without exception. This project speaks NBD and manages a
+manifest. Any proposal to write qcow2 structures directly is rejected.
+
+**Amendment (v1.1.0, for the CAS dedup path — specs/002-cas-dedup).** The content-addressed
+dedup format deliberately implements its own sparse map (`DATA`/`ZERO`/`HOLE`) and chain
+resolution in its recipe, because a content-addressed dedup store has no QEMU equivalent to
+delegate to. This is a scoped exception, not a repeal: the qcow2 path remains bound by the
+rule above and stays the default. In exchange, the CAS path must (a) carry the principle I
+correctness invariants explicitly in the recipe — a changed-to-zero region is recorded
+`ZERO` and overrides the parent, never dropped to `HOLE` — and (b) pass the zeroed-region and
+restore-compare regression gates before shipping. It must still not reimplement the *qcow2*
+on-disk format; it may only define its own.
 
 ## III. CBT metadata is untrusted input
 
