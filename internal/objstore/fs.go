@@ -153,6 +153,42 @@ func (s *FSStore) Remove(ctx context.Context, key string) error {
 	return nil
 }
 
+// ---- byte / ranged accessors (used by the CAS format) ---------------------
+//
+// Additive helpers for internal/cas; not part of the qcow2 Store interface. A
+// missing object surfaces as os.ErrNotExist (os.ReadFile/os.Open already do).
+
+// PutBytes writes an object from memory, atomically.
+func (s *FSStore) PutBytes(ctx context.Context, key string, data []byte) error {
+	if _, err := s.writeAtomic(ctx, s.fullPath(key), bytes.NewReader(data), nil); err != nil {
+		return err
+	}
+	return nil
+}
+
+// GetBytes reads a whole object into memory.
+func (s *FSStore) GetBytes(ctx context.Context, key string) ([]byte, error) {
+	b, err := os.ReadFile(s.fullPath(key))
+	if err != nil {
+		return nil, fmt.Errorf("objstore: read %s: %w", key, err)
+	}
+	return b, nil
+}
+
+// GetRange reads [off, off+length) of an object.
+func (s *FSStore) GetRange(ctx context.Context, key string, off, length int64) ([]byte, error) {
+	f, err := os.Open(s.fullPath(key))
+	if err != nil {
+		return nil, fmt.Errorf("objstore: open %s: %w", key, err)
+	}
+	defer f.Close()
+	b := make([]byte, length)
+	if _, err := f.ReadAt(b, off); err != nil {
+		return nil, fmt.Errorf("objstore: read %s [%d,%d): %w", key, off, off+length, err)
+	}
+	return b, nil
+}
+
 // writeAtomic writes r to dst via a temp file in the same directory, fsync, then
 // rename. A reader observing dst therefore sees either the old object or the
 // complete new one, never a half-written image -- which is what lets a crashed

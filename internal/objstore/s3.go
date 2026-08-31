@@ -166,3 +166,55 @@ func (s *S3Store) GetFileVerified(ctx context.Context, key, localPath, wantSHA25
 func (s *S3Store) Remove(ctx context.Context, key string) error {
 	return s.cli.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
 }
+
+// ---- byte / ranged accessors (used by the CAS format) ---------------------
+//
+// These are additive helpers for internal/cas; the qcow2 Store interface does
+// not include them. A missing object surfaces as os.ErrNotExist so callers can
+// test with errors.Is uniformly across backends.
+
+// PutBytes writes an object from memory.
+func (s *S3Store) PutBytes(ctx context.Context, key string, data []byte) error {
+	_, err := s.cli.PutObject(ctx, s.bucket, key, bytes.NewReader(data), int64(len(data)),
+		minio.PutObjectOptions{ContentType: "application/octet-stream"})
+	if err != nil {
+		return fmt.Errorf("objstore: put %s: %w", key, err)
+	}
+	return nil
+}
+
+// GetBytes reads a whole object into memory. Returns os.ErrNotExist if absent.
+func (s *S3Store) GetBytes(ctx context.Context, key string) ([]byte, error) {
+	obj, err := s.cli.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("objstore: get %s: %w", key, err)
+	}
+	defer obj.Close()
+	b, err := io.ReadAll(obj)
+	if err != nil {
+		if minio.ToErrorResponse(err).StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("objstore: %s: %w", key, os.ErrNotExist)
+		}
+		return nil, fmt.Errorf("objstore: read %s: %w", key, err)
+	}
+	return b, nil
+}
+
+// GetRange reads [off, off+length) of an object -- used to pull one chunk out of
+// a pack without downloading the whole pack.
+func (s *S3Store) GetRange(ctx context.Context, key string, off, length int64) ([]byte, error) {
+	opts := minio.GetObjectOptions{}
+	if err := opts.SetRange(off, off+length-1); err != nil {
+		return nil, fmt.Errorf("objstore: set range %s: %w", key, err)
+	}
+	obj, err := s.cli.GetObject(ctx, s.bucket, key, opts)
+	if err != nil {
+		return nil, fmt.Errorf("objstore: get %s [%d,%d): %w", key, off, off+length, err)
+	}
+	defer obj.Close()
+	b := make([]byte, length)
+	if _, err := io.ReadFull(obj, b); err != nil {
+		return nil, fmt.Errorf("objstore: read %s [%d,%d): %w", key, off, off+length, err)
+	}
+	return b, nil
+}
