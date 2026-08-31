@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/purestorage/cbt-qcow2-backup/internal/backup"
+	"github.com/purestorage/cbt-qcow2-backup/internal/cas"
 	"github.com/purestorage/cbt-qcow2-backup/internal/objstore"
 	"github.com/purestorage/cbt-qcow2-backup/internal/restore"
 )
@@ -97,6 +98,9 @@ func usage() {
   cbt-backup inspect  --backup-set ID [flags]
 
 Run a subcommand with -h for its flags.
+
+Backup format (--format): qcow2 (default) or cas (content-addressed dedup).
+  restore/inspect auto-detect the format from the backup set's manifest.
 
 Backup store (--store): s3 (default) or nfs.
   s3  — S3_ACCESS_KEY / S3_SECRET_KEY (env only, never flags) + --s3-* flags.
@@ -176,8 +180,6 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 		if cfg.PackSize < minPack || cfg.PackSize > maxPack {
 			return nil, fmt.Errorf("--pack-size must be between %d and %d bytes", minPack, maxPack)
 		}
-		// T002: flags are wired; the cas backup path is not built yet.
-		return nil, fmt.Errorf("format cas is not yet implemented (specs/002-cas-dedup)")
 	default:
 		return nil, fmt.Errorf("--format must be qcow2 or cas, got %q", cfg.Format)
 	}
@@ -195,8 +197,22 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 	if cfg.Store, err = store.build(); err != nil {
 		return nil, err
 	}
-	log.Info("backup store", "backend", store.kind)
+	log.Info("backup store", "backend", store.kind, "format", cfg.Format)
 
+	if cfg.Format == "cas" {
+		bs, ok := cfg.Store.(cas.Blobstore)
+		if !ok {
+			return nil, fmt.Errorf("selected store does not support the cas format")
+		}
+		return cas.Backup(ctx, cas.Config{
+			DevicePath: cfg.DevicePath, ScratchDir: cfg.ScratchDir, Namespace: cfg.Namespace,
+			Snapshot: cfg.Snapshot, SourcePVC: cfg.SourcePVC, BackupSetID: cfg.BackupSetID,
+			ForceFull: cfg.ForceFull, SAName: cfg.SAName, SANamespace: cfg.SANamespace, CSIDriver: cfg.CSIDriver,
+			ChunkSize: cfg.DedupChunkSize, PackSize: cfg.PackSize, MaxResults: cfg.MaxResults,
+			Bloom: cfg.Bloom, RequireCBT: cfg.RequireCBT,
+			Clients: cfg.Clients, Snaps: cfg.Snaps, Store: bs, Log: log,
+		})
+	}
 	return backup.Run(ctx, cfg)
 }
 
@@ -222,12 +238,46 @@ func cmdRestore(ctx context.Context, argv []string, log *slog.Logger) (any, erro
 		return nil, fmt.Errorf("--backup-set is required")
 	}
 
-	var err error
-	if cfg.Store, err = store.build(); err != nil {
+	built, err := store.build()
+	if err != nil {
 		return nil, err
 	}
-	log.Info("restore store", "backend", store.kind)
+	format := detectFormat(ctx, built, cfg.BackupSetID)
+	log.Info("restore store", "backend", store.kind, "format", format)
+
+	if format == "cas" {
+		bs, ok := built.(cas.Blobstore)
+		if !ok {
+			return nil, fmt.Errorf("selected store does not support the cas format")
+		}
+		return cas.Restore(ctx, cas.RestoreConfig{
+			DevicePath: cfg.DevicePath, BackupSetID: cfg.BackupSetID, Index: cfg.Index,
+			ZeroTarget: cfg.ZeroTarget, Verify: cfg.Verify, Store: bs, Log: log,
+		})
+	}
+	cfg.Store = built
 	return restore.Run(ctx, cfg)
+}
+
+// detectFormat peeks a backup set's manifest.json and returns "cas" or "qcow2"
+// (the default). It never errors: if the manifest is absent or unreadable, the
+// selected format's own path reports the problem downstream.
+func detectFormat(ctx context.Context, store objstore.Store, backupSetID string) string {
+	bs, ok := store.(cas.Blobstore)
+	if !ok {
+		return "qcow2"
+	}
+	b, err := bs.GetBytes(ctx, bs.Key(backupSetID, cas.ManifestObject))
+	if err != nil {
+		return "qcow2"
+	}
+	var probe struct {
+		Format string `json:"format"`
+	}
+	if json.Unmarshal(b, &probe) == nil && probe.Format == "cas" {
+		return "cas"
+	}
+	return "qcow2"
 }
 
 // ---- inspect --------------------------------------------------------------
@@ -247,6 +297,13 @@ func cmdInspect(ctx context.Context, argv []string, _ *slog.Logger) (any, error)
 	}
 	// GetManifest validates the invariants on load, so a malformed chain fails
 	// here with exit 4 rather than at restore time.
+	if detectFormat(ctx, store, *backupSet) == "cas" {
+		bs, ok := store.(cas.Blobstore)
+		if !ok {
+			return nil, fmt.Errorf("selected store does not support the cas format")
+		}
+		return cas.LoadManifest(ctx, bs, *backupSet)
+	}
 	return store.GetManifest(ctx, *backupSet)
 }
 
