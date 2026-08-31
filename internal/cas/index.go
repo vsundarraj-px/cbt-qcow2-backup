@@ -51,6 +51,13 @@ func (ix *Index) Put(h [32]byte, loc Location) { ix.m[h] = loc }
 // Len is the number of known chunks.
 func (ix *Index) Len() int { return len(ix.m) }
 
+// each calls fn for every known hash (used to seed a Bloom filter).
+func (ix *Index) each(fn func(h [32]byte)) {
+	for h := range ix.m {
+		fn(h)
+	}
+}
+
 // Encode serializes the index with a trailer hash.
 func (ix *Index) Encode(w io.Writer) error {
 	var buf bytes.Buffer
