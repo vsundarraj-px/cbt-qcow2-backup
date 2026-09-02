@@ -86,8 +86,18 @@ func ConvertToDevice(ctx context.Context, src, device string, zeroTarget bool) e
 		args = append(args, "-S", "0")
 	}
 	args = append(args, src, device)
-	_, err := run(ctx, "qemu-img", args...)
-	return err
+
+	// Stream qemu-img's `-p` progress live to our stderr rather than buffering it
+	// -- the flatten is the slowest step of a restore and would otherwise look
+	// hung. stderr is still captured so a failure keeps its message.
+	cmd := exec.CommandContext(ctx, "qemu-img", args...)
+	cmd.Stdout = os.Stderr
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("qemu: qemu-img convert: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
 }
 
 // Info is the subset of `qemu-img info` we care about.
