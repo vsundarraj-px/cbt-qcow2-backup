@@ -39,10 +39,29 @@ Reuse map:
 |---|---|
 | which bytes changed | `iterator` (CBT) or `emitter.FullScan` (dd) — R9 |
 | read full chunk from snapshot | `os.File.ReadAt` on the device (as emitter does) |
-| zero detection | `emitter.isZero` (lift to a shared helper) |
 | object put/get/exists (S3/NFS) | `objstore.Store` — R10 |
-| chunk compression | `internal/compress` (per-chunk) — R8 |
-| manifest chain rules | `internal/manifest` (+ CAS fields) |
+| chunk compression | `internal/compress`'s zstd (per-chunk) — R8 |
+| progress reporting | `internal/progress` (shared with qcow2) |
+
+Shared new package `internal/progress`: a time-throttled reporter used by both
+formats and both operations, so backup/restore never look hung. Default 5s,
+override `CBT_PROGRESS_SECONDS`. Same line shape everywhere (see spec §2a).
+
+### Deviations from this plan (as built)
+
+- **T011 (emitter refactor) was NOT done.** To keep the tested qcow2 path
+  literally untouched (user requirement), the CAS path has its **own** validating
+  emitter in `internal/cas/backup.go` rather than sharing a refactored
+  `internal/emitter`. The constitution-III tuple validation is therefore
+  duplicated (documented in both places) — an accepted trade for a frozen qcow2
+  path. `internal/emitter` is unchanged except that qcow2 backup now drives its
+  `Progress` callback through `internal/progress`.
+- **T018 (pipeline) was NOT done.** v1 is single-threaded (correctness first);
+  the read→hash→dedup→compress→pack worker pool is a later optimization.
+- **CAS manifest = its own type in `internal/cas` (option B)**, not an extension
+  of `internal/manifest`. The qcow2 manifest is untouched.
+- **qcow2 restore convert** now streams `qemu-img -p` through `internal/progress`
+  (was buffered/invisible) — a cross-cutting fix that also touched `internal/qemu`.
 
 ## Extent source → chunker
 
@@ -68,6 +87,7 @@ hidden. Recipe entries are written in chunk-index order (buffered/sorted).
 | `--dedup-chunk-size` | `CBT_DEDUP_CHUNK_SIZE` | `262144` | CAS dedup chunk size (immutable per set); distinct from the qcow2 path's `--chunk-size` (NBD request size) |
 | `--pack-size` | `CBT_PACK_SIZE` | `268435456` | CAS pack target (clamp 128–512 MiB) |
 | `--bloom` | `CBT_BLOOM` | `true` | enable the Bloom filter accelerator |
+| (env only) | `CBT_PROGRESS_SECONDS` | `5` | progress log interval (both formats, backup + restore) |
 
 `inspect` reports `format` and, for CAS, per-entry chunk/dedup stats. `--compress`
 in CAS mode controls per-chunk zstd (default on).

@@ -36,6 +36,25 @@ Instead of one qcow2 object per backup, a CAS backup produces:
 6. **Full + incremental**, with a **clean restore** of any point in the chain.
 7. **Existing qcow2 remains an option** (the default); CAS is additive.
 
+## 2a. Observability — progress reporting (both formats)
+
+Long-running phases MUST emit periodic progress so the process never looks hung.
+A shared `internal/progress` reporter logs time-throttled lines (default every 5s,
+override with `CBT_PROGRESS_SECONDS`) with a uniform shape across **both formats
+and both operations**:
+
+```
+msg=progress op=<phase> bytes=… capacity=… pct=… MBps=… etaSec=… <phase stats>
+```
+
+- `qcow2-backup` / `cas-backup` — reported through the copy loop.
+- `qcow2-restore` — `qemu-img convert -p` output is parsed live and re-emitted
+  through the same reporter (previously it was buffered and invisible).
+- `cas-restore` — reported through the recipe/chunk-write walk.
+
+Only the `op` label and trailing per-phase stats differ; the line shape and the
+final `msg="progress done"` summary are identical.
+
 ## 3. Non-goals (v1)
 
 - **Garbage collection / retention deletion.** v1 is **append-only**: backups and

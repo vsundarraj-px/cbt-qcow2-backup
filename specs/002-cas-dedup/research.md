@@ -138,3 +138,17 @@ inheritance) in the recipe. Proposed amendment (bump constitution to v1.1.0):
 
 This keeps the qcow2 default under the original rule and scopes the exception to
 CAS. **Ratify before implementation begins** (tasks T001).
+
+## R13 — Progress reporting: shared, time-based, uniform
+
+**Decision:** one `internal/progress` reporter, used by both formats and both
+operations, logging on a time interval (default 5s, `CBT_PROGRESS_SECONDS`).
+**Rejected:** count-based throttling; per-format bespoke logging.
+**Why:** a count-based throttle (the old qcow2 "every 50 records") still looks
+hung when records are large or sparse, and gives no signal during a full-scan or
+a `qemu-img convert`. Time-based guarantees a line every N seconds regardless of
+work shape. A single reporter keeps the line shape identical across qcow2/cas and
+backup/restore, so operators read one format. Note a latent bug this surfaced:
+`qemu.run()` buffers stdout, so the qcow2 restore's `qemu-img convert -p` progress
+was invisible; `ConvertToDevice` now streams and re-emits it through the reporter.
+Fields are computed lazily so per-chunk `Tick` calls stay cheap.
