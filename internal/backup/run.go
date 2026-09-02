@@ -19,6 +19,7 @@ import (
 	"github.com/purestorage/cbt-qcow2-backup/internal/manifest"
 	"github.com/purestorage/cbt-qcow2-backup/internal/nbd"
 	"github.com/purestorage/cbt-qcow2-backup/internal/objstore"
+	"github.com/purestorage/cbt-qcow2-backup/internal/progress"
 	"github.com/purestorage/cbt-qcow2-backup/internal/qemu"
 
 	snapclient "github.com/kubernetes-csi/external-snapshotter/client/v8/clientset/versioned"
@@ -264,12 +265,14 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	em := emitter.New(src, devSize, cli, cfg.ChunkSize)
+	rep := progress.New(log, "qcow2-backup", devSize)
 	em.Progress = func(cursor, capacity int64, s emitter.Stats) {
-		if s.Records%50 == 0 {
-			log.Info("progress",
-				"cursor", cursor, "capacity", capacity,
-				"extents", s.ExtentCount, "bytes", s.BytesFromCBT)
-		}
+		rep.Tick(cursor, func() []any {
+			return []any{
+				"extents", s.ExtentCount, "bytesFromCBT", s.BytesFromCBT,
+				"bytesWritten", s.BytesWritten, "zeroBytes", s.ZeroBytes,
+			}
+		})
 	}
 
 	// ---- Copy the data --------------------------------------------------

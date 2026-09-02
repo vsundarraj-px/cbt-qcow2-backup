@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/purestorage/cbt-qcow2-backup/internal/k8s"
+	"github.com/purestorage/cbt-qcow2-backup/internal/progress"
 )
 
 const bloomObject = "index/bloom.bin"
@@ -187,6 +188,7 @@ func Backup(ctx context.Context, cfg Config) (*Result, error) {
 		ctx: ctx, grid: grid, src: src, store: cfg.Store, setID: cfg.BackupSetID,
 		ix: ix, bloom: bloom, rec: rec, scratch: cfg.ScratchDir, packSize: cfg.PackSize,
 		buf: make([]byte, chunkSize), seen: make(map[[32]byte]struct{}),
+		rep: progress.New(log, "cas-backup", devSize), log: log,
 	}
 
 	log.Info("cas: planned backup", "kind", kind, "index", index, "chunks", grid.ChunkCount, "chunkSize", chunkSize)
@@ -226,6 +228,10 @@ func Backup(ctx context.Context, cfg Config) (*Result, error) {
 	if err := c.finalizeOpenPack(); err != nil {
 		return nil, err
 	}
+	c.rep.Done(devSize, func() []any {
+		return []any{"data", c.dataChunks, "zero", c.zeroChunks, "new", c.newChunks,
+			"storedBytes", c.storedBytes, "packs", c.packsWritten}
+	})
 	if err := ix.Save(ctx, cfg.Store, cfg.BackupSetID); err != nil {
 		return nil, err
 	}
@@ -311,6 +317,8 @@ type chunker struct {
 	buf      []byte
 	seen     map[[32]byte]struct{} // hashes stored or confirmed this run
 	pw       *PackWriter
+	rep      *progress.Reporter
+	log      *slog.Logger
 
 	dataChunks   int64
 	zeroChunks   int64
@@ -337,12 +345,28 @@ func (c *chunker) processChunk(i int64) error {
 		// skipped (principle I / §5.1).
 		c.rec.SetZero(i)
 		c.zeroChunks++
+		c.report(off + length)
 		return nil
 	}
 	h := sha256.Sum256(b)
 	c.rec.SetData(i, h)
 	c.dataChunks++
-	return c.store1(h, b)
+	if err := c.store1(h, b); err != nil {
+		return err
+	}
+	c.report(off + length)
+	return nil
+}
+
+// report emits time-throttled progress. pos is the current volume offset, so the
+// percentage advances through the volume for both the CBT and full-scan paths.
+func (c *chunker) report(pos int64) {
+	c.rep.Tick(pos, func() []any {
+		return []any{
+			"data", c.dataChunks, "zero", c.zeroChunks, "new", c.newChunks,
+			"storedBytes", c.storedBytes, "packs", c.packsWritten,
+		}
+	})
 }
 
 // store1 stores a data chunk unless it is already known (dedup).
@@ -401,6 +425,9 @@ func (c *chunker) finalizeOpenPack() error {
 	}
 	c.packsWritten++
 	c.pw = nil
+	if c.log != nil {
+		c.log.Info("cas: pack written", "pack", packID[:12], "chunks", len(entries), "totalPacks", c.packsWritten)
+	}
 	return nil
 }
 

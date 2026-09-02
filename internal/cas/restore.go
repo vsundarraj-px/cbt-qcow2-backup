@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"time"
+
+	"github.com/purestorage/cbt-qcow2-backup/internal/progress"
 )
 
 // RestoreConfig drives one CAS restore.
@@ -104,6 +106,7 @@ func Restore(ctx context.Context, cfg RestoreConfig) (*RestoreResult, error) {
 
 	grid := NewGrid(m.ChunkSizeBytes, m.VolumeCapacityBytes)
 	zeros := make([]byte, m.ChunkSizeBytes)
+	rep := progress.New(log, "cas-restore", m.VolumeCapacityBytes)
 
 	var chunksWritten, zeroChunks, bytesWritten int64
 	for i := int64(0); i < grid.ChunkCount; i++ {
@@ -111,6 +114,9 @@ func Restore(ctx context.Context, cfg RestoreConfig) (*RestoreResult, error) {
 			return nil, err
 		}
 		off, length := grid.Range(i)
+		rep.Tick(off, func() []any {
+			return []any{"chunksWritten", chunksWritten, "zeroChunks", zeroChunks, "bytesWritten", bytesWritten}
+		})
 
 		// Compose: topmost non-HOLE entry wins.
 		resolved := false
@@ -155,6 +161,10 @@ func Restore(ctx context.Context, cfg RestoreConfig) (*RestoreResult, error) {
 			}
 		}
 	}
+
+	rep.Done(m.VolumeCapacityBytes, func() []any {
+		return []any{"chunksWritten", chunksWritten, "zeroChunks", zeroChunks, "bytesWritten", bytesWritten}
+	})
 
 	if err := dev.Sync(); err != nil {
 		return nil, fmt.Errorf("cas: fsync device: %w", err)
