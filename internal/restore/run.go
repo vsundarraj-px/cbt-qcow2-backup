@@ -13,6 +13,7 @@ import (
 	"github.com/purestorage/cbt-qcow2-backup/internal/compress"
 	"github.com/purestorage/cbt-qcow2-backup/internal/emitter"
 	"github.com/purestorage/cbt-qcow2-backup/internal/objstore"
+	"github.com/purestorage/cbt-qcow2-backup/internal/progress"
 	"github.com/purestorage/cbt-qcow2-backup/internal/qemu"
 )
 
@@ -160,9 +161,14 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 	// ---- Flatten onto the device ----------------------------------------
 	log.Info("writing to device", "device", cfg.DevicePath, "zeroTarget", cfg.ZeroTarget)
-	if err := qemu.ConvertToDevice(ctx, head, cfg.DevicePath, cfg.ZeroTarget); err != nil {
+	rep := progress.New(log, "qcow2-restore", m.VolumeCapacityBytes)
+	onProg := func(fraction float64) {
+		rep.Tick(int64(fraction*float64(m.VolumeCapacityBytes)), nil)
+	}
+	if err := qemu.ConvertToDevice(ctx, head, cfg.DevicePath, cfg.ZeroTarget, onProg); err != nil {
 		return nil, err
 	}
+	rep.Done(m.VolumeCapacityBytes, nil)
 
 	return &Result{
 		Result:              "ok",

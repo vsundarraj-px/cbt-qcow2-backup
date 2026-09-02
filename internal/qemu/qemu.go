@@ -5,14 +5,18 @@
 package qemu
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -80,24 +84,72 @@ func Unlink(ctx context.Context, path string) error {
 // zeroTarget adds -S 0, which writes zeros for ranges that are unallocated
 // throughout the chain. Omitting it is only safe when the target is known to be
 // already zeroed; on a reused device it leaves stale data visible in the gaps.
-func ConvertToDevice(ctx context.Context, src, device string, zeroTarget bool) error {
+// ConvertToDevice flattens src onto device. onProgress, if non-nil, is called
+// with the completion fraction (0..1) parsed live from qemu-img's `-p` output,
+// so the caller can report it in the same format as the rest of the tool.
+func ConvertToDevice(ctx context.Context, src, device string, zeroTarget bool, onProgress func(fraction float64)) error {
 	args := []string{"convert", "-f", "qcow2", "-O", "raw", "-n", "-t", "none", "-W", "-p"}
 	if zeroTarget {
 		args = append(args, "-S", "0")
 	}
 	args = append(args, src, device)
 
-	// Stream qemu-img's `-p` progress live to our stderr rather than buffering it
-	// -- the flatten is the slowest step of a restore and would otherwise look
-	// hung. stderr is still captured so a failure keeps its message.
 	cmd := exec.CommandContext(ctx, "qemu-img", args...)
-	cmd.Stdout = os.Stderr
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("qemu: qemu-img convert: %w: %s", err, strings.TrimSpace(stderr.String()))
+
+	if onProgress == nil {
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("qemu: qemu-img convert: %w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return nil
+	}
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("qemu: convert stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("qemu: start qemu-img convert: %w", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		scanConvertProgress(stdout, onProgress)
+		close(done)
+	}()
+	waitErr := cmd.Wait()
+	<-done
+	if waitErr != nil {
+		return fmt.Errorf("qemu: qemu-img convert: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
 	}
 	return nil
+}
+
+// convertPctRe matches qemu-img's progress tokens, e.g. "(73.42/100%)".
+var convertPctRe = regexp.MustCompile(`\(\s*([0-9.]+)\s*/\s*100%\)`)
+
+// scanConvertProgress reads qemu-img's `-p` output (updated with carriage
+// returns) and calls onProgress with each completion fraction.
+func scanConvertProgress(r io.Reader, onProgress func(fraction float64)) {
+	sc := bufio.NewScanner(r)
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		for i, b := range data {
+			if b == '\r' || b == '\n' {
+				return i + 1, data[:i], nil
+			}
+		}
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
+	for sc.Scan() {
+		if mm := convertPctRe.FindSubmatch(sc.Bytes()); mm != nil {
+			if pct, err := strconv.ParseFloat(string(mm[1]), 64); err == nil {
+				onProgress(pct / 100)
+			}
+		}
+	}
 }
 
 // Info is the subset of `qemu-img info` we care about.
