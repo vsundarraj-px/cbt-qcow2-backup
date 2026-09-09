@@ -45,6 +45,10 @@ type Config struct {
 	MaxResults int32
 	Bloom      bool
 	RequireCBT bool
+	// SyntheticFullEvery: after this many increments since the last full, write
+	// this backup's recipe as a merged (resolved) synthetic full instead of a
+	// delta, re-anchoring the chain so restore reads a short chain. 0 = never.
+	SyntheticFullEvery int
 
 	Clients iterator.Clients
 	Snaps   snapclient.Interface
@@ -245,6 +249,26 @@ func Backup(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	}
 
+	// ---- synthetic full (specs/003-cas-sparse-recipe §B) ----------------
+	// After N increments since the last full, resolve the chain into one full
+	// recipe (metadata only -- packs/index already hold every chunk) and write
+	// THAT, re-anchoring the chain so a later restore reads a short chain.
+	finalRec := rec
+	if kind == KindIncremental && cfg.SyntheticFullEvery > 0 {
+		lastFull := lastFullIndex(m)
+		if index-lastFull >= cfg.SyntheticFullEvery {
+			merged, err := synthesizeFull(ctx, cfg.Store, cfg.BackupSetID, m, lastFull, rec, chunkSize, devSize)
+			if err != nil {
+				return nil, fmt.Errorf("cas: synthesize full at index %d: %w", index, err)
+			}
+			finalRec = merged
+			kind = KindFull
+			log.Info("cas: synthetic full", "index", index, "mergedFrom", fmt.Sprintf("%d..%d", lastFull, index-1),
+				"everyN", cfg.SyntheticFullEvery, "dataChunks", merged.DataChunkCount())
+		}
+	}
+	rec = finalRec
+
 	// ---- write the recipe ----------------------------------------------
 	var rb bytes.Buffer
 	if err := rec.Encode(&rb); err != nil {
@@ -299,6 +323,63 @@ func Backup(ctx context.Context, cfg Config) (*Result, error) {
 		NewChunkCount: c.newChunks, LogicalBytes: c.logicalBytes, StoredBytes: c.storedBytes,
 		PacksWritten: c.packsWritten, DurationSeconds: time.Since(start).Seconds(),
 	}, nil
+}
+
+// lastFullIndex returns the index of the newest full entry (0 if only the base).
+func lastFullIndex(m *Manifest) int {
+	for i := len(m.Entries) - 1; i >= 0; i-- {
+		if m.Entries[i].Kind == KindFull {
+			return m.Entries[i].Index
+		}
+	}
+	return 0
+}
+
+// synthesizeFull composes the chain [lastFull..head] plus this backup's delta
+// into a single resolved full recipe (topmost non-HOLE per position wins). It is
+// metadata only -- every referenced chunk already lives in the set's packs/index.
+func synthesizeFull(ctx context.Context, store Blobstore, setID string, m *Manifest, lastFull int, delta *Recipe, chunkSize, capacity int64) (*Recipe, error) {
+	chain := make([]*Recipe, 0, m.Head().Index-lastFull+2)
+	for i := lastFull; i <= m.Head().Index; i++ {
+		e := m.Entries[i]
+		b, err := store.GetBytes(ctx, store.Key(setID, e.RecipeKey))
+		if err != nil {
+			return nil, fmt.Errorf("cas: read recipe %s: %w", e.RecipeKey, err)
+		}
+		r, err := DecodeRecipe(bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, r)
+	}
+	chain = append(chain, delta) // newest layer = this backup's delta
+
+	full := NewRecipe(chunkSize, capacity, false)
+	seen := make(map[int64]struct{})
+	positions := make([]int64, 0)
+	for _, r := range chain {
+		for _, i := range r.Touched() {
+			if _, ok := seen[i]; !ok {
+				seen[i] = struct{}{}
+				positions = append(positions, i)
+			}
+		}
+	}
+	for _, i := range positions {
+		for k := len(chain) - 1; k >= 0; k-- {
+			t, h := chain[k].At(i)
+			if t == ChunkHole {
+				continue
+			}
+			if t == ChunkData {
+				full.SetData(i, h)
+			} else {
+				full.SetZero(i)
+			}
+			break
+		}
+	}
+	return full, nil
 }
 
 // chunker turns touched grid chunks into deduped, packed chunks + recipe entries.

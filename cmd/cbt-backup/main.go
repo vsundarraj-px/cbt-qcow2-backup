@@ -142,6 +142,8 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 		"cas: target pack object size (clamped 128-512 MiB)")
 	fs.BoolVar(&cfg.Bloom, "bloom", envBool("CBT_BLOOM", true),
 		"cas: enable the Bloom filter dedup accelerator")
+	fs.IntVar(&cfg.SyntheticFullEvery, "synthetic-full-every", envInt("CBT_SYNTHETIC_FULL_EVERY", 0),
+		"cas: after N increments since the last full, write a merged synthetic full to re-anchor the chain (0 = never)")
 
 	store := addStoreFlags(fs)
 	_ = fs.Parse(argv)
@@ -209,7 +211,7 @@ func cmdBackup(ctx context.Context, argv []string, log *slog.Logger) (any, error
 			Snapshot: cfg.Snapshot, SourcePVC: cfg.SourcePVC, BackupSetID: cfg.BackupSetID,
 			ForceFull: cfg.ForceFull, SAName: cfg.SAName, SANamespace: cfg.SANamespace, CSIDriver: cfg.CSIDriver,
 			ChunkSize: cfg.DedupChunkSize, PackSize: cfg.PackSize, MaxResults: cfg.MaxResults,
-			Bloom: cfg.Bloom, RequireCBT: cfg.RequireCBT,
+			Bloom: cfg.Bloom, RequireCBT: cfg.RequireCBT, SyntheticFullEvery: cfg.SyntheticFullEvery,
 			Clients: cfg.Clients, Snaps: cfg.Snaps, Store: bs, Log: log,
 		})
 	}

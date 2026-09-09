@@ -208,3 +208,76 @@ func TestIncrementalZeroedRegionOverridesParent(t *testing.T) {
 		t.Fatal("restoring the base index no longer yields v0")
 	}
 }
+
+// TestSyntheticFullMergesChain proves synthesizeFull composes [full..head]+delta
+// into one resolved full: HOLE inherits the ancestor, DATA/ZERO from the delta win.
+func TestSyntheticFullMergesChain(t *testing.T) {
+	ctx := context.Background()
+	store := newStore(t)
+	const cs = 4096
+	dev0 := bytes.Join([][]byte{
+		bytes.Repeat([]byte{1}, cs),
+		bytes.Repeat([]byte{2}, cs),
+		bytes.Repeat([]byte{3}, cs),
+		bytes.Repeat([]byte{4}, cs),
+	}, nil)
+	devPath := filepath.Join(t.TempDir(), "v0.img")
+	writeDevice(t, devPath, dev0)
+	m := backupDevice(t, ctx, store, "s", nil, devPath, cs, 128<<20, false, nil, "snap0", "h0", "")
+
+	// Incremental delta (not yet committed): overwrite p1 -> h(9), free p2.
+	delta := NewRecipe(cs, int64(len(dev0)), true)
+	delta.SetData(1, h(9))
+	delta.SetZero(2)
+
+	merged, err := synthesizeFull(ctx, store, "s", m, 0, delta, cs, int64(len(dev0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.Incremental {
+		t.Fatal("merged recipe must be a full")
+	}
+	if tp, _ := merged.At(0); tp != ChunkData { // inherited from base
+		t.Fatalf("p0 = %v, want DATA (inherited)", tp)
+	}
+	if tp, hh := merged.At(1); tp != ChunkData || hh != h(9) { // delta overwrite
+		t.Fatalf("p1 = %v,%x, want DATA h(9)", tp, hh)
+	}
+	if tp, _ := merged.At(2); tp != ChunkZero { // delta free
+		t.Fatalf("p2 = %v, want ZERO", tp)
+	}
+	if tp, _ := merged.At(3); tp != ChunkData { // inherited from base
+		t.Fatalf("p3 = %v, want DATA (inherited)", tp)
+	}
+	if _, _, hole := merged.Counts(); hole != 0 {
+		t.Fatalf("merged full has %d holes, want 0", hole)
+	}
+}
+
+// TestChainToReanchorsAtSyntheticFull checks ChainTo stops at the nearest full.
+func TestChainToReanchorsAtSyntheticFull(t *testing.T) {
+	m := &Manifest{Entries: []Entry{
+		{Index: 0, Kind: KindFull},
+		{Index: 1, Kind: KindIncremental},
+		{Index: 2, Kind: KindFull}, // synthetic re-anchor
+		{Index: 3, Kind: KindIncremental},
+	}}
+	cases := []struct {
+		to, wantFirst, wantLen int
+	}{
+		{to: 3, wantFirst: 2, wantLen: 2},
+		{to: 2, wantFirst: 2, wantLen: 1},
+		{to: 1, wantFirst: 0, wantLen: 2},
+		{to: 0, wantFirst: 0, wantLen: 1},
+	}
+	for _, c := range cases {
+		chain, err := m.ChainTo(c.to)
+		if err != nil {
+			t.Fatalf("ChainTo(%d): %v", c.to, err)
+		}
+		if len(chain) != c.wantLen || chain[0].Index != c.wantFirst {
+			t.Fatalf("ChainTo(%d) = first %d len %d, want first %d len %d",
+				c.to, chain[0].Index, len(chain), c.wantFirst, c.wantLen)
+		}
+	}
+}

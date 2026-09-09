@@ -74,6 +74,10 @@ type Config struct {
 	DedupChunkSize int64 // cas dedup chunk size, immutable per backup set
 	PackSize       int64 // cas target pack object size
 	Bloom          bool  // cas: enable the Bloom filter dedup accelerator
+	// SyntheticFullEvery: cas synthetic-full cadence -- after this many
+	// increments since the last full, write a merged full to re-anchor the
+	// chain (0 = never).
+	SyntheticFullEvery int
 
 	Clients iterator.Clients
 	Snaps   snapclient.Interface

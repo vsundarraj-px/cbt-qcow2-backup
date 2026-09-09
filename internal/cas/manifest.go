@@ -94,13 +94,19 @@ func (m *Manifest) Head() *Entry {
 // NextIndex is the index the next appended entry will take.
 func (m *Manifest) NextIndex() int { return len(m.Entries) }
 
-// ChainTo returns entries[0..index] in ancestor-first order.
+// ChainTo returns the entries needed to reconstruct index, ancestor-first: from
+// the nearest full at or before index (a synthetic full re-anchors the chain) up
+// to index. Entry 0 is always a full, so this always terminates.
 func (m *Manifest) ChainTo(index int) ([]Entry, error) {
 	if index < 0 || index >= len(m.Entries) {
 		return nil, fmt.Errorf("cas: index %d out of range (%d entries)", index, len(m.Entries))
 	}
-	out := make([]Entry, index+1)
-	copy(out, m.Entries[:index+1])
+	f := index
+	for f > 0 && m.Entries[f].Kind != KindFull {
+		f--
+	}
+	out := make([]Entry, index-f+1)
+	copy(out, m.Entries[f:index+1])
 	return out, nil
 }
 
@@ -169,19 +175,24 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("cas: entry %d newChunkCount %d > dataChunkCount %d", i, e.NewChunkCount, e.DataChunkCount)
 		}
 
-		if i == 0 {
-			if e.Kind != KindFull {
-				return fmt.Errorf("cas: entry 0 is %q, must be %q", e.Kind, KindFull)
+		// A full re-anchors the chain. Entry 0 is always a full; a full at i>0 is
+		// a synthetic full (merge of its predecessors up to the previous full).
+		if e.Kind == KindFull {
+			if e.HoleChunkCount != 0 {
+				return fmt.Errorf("cas: full entry %d has %d holes, must be 0", i, e.HoleChunkCount)
 			}
-			if e.ParentIndex != nil {
+			if i == 0 && e.ParentIndex != nil {
 				return fmt.Errorf("cas: entry 0 has a parent")
 			}
-			if e.HoleChunkCount != 0 {
-				return fmt.Errorf("cas: full entry 0 has %d holes, must be 0", e.HoleChunkCount)
+			if i > 0 && e.ParentIndex != nil && *e.ParentIndex != i-1 {
+				return fmt.Errorf("cas: synthetic full %d has parentIndex %d, must be %d", i, *e.ParentIndex, i-1)
 			}
 			continue
 		}
 
+		if i == 0 {
+			return fmt.Errorf("cas: entry 0 is %q, must be %q", e.Kind, KindFull)
+		}
 		if e.Kind != KindIncremental {
 			return fmt.Errorf("cas: entry %d is %q, must be %q", i, e.Kind, KindIncremental)
 		}
