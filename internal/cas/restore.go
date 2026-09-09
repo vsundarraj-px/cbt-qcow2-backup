@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/purestorage/cbt-qcow2-backup/internal/progress"
@@ -108,8 +109,27 @@ func Restore(ctx context.Context, cfg RestoreConfig) (*RestoreResult, error) {
 	zeros := make([]byte, m.ChunkSizeBytes)
 	rep := progress.New(log, "cas-restore", m.VolumeCapacityBytes)
 
+	// Footprint = union of every recipe's touched (non-HOLE) positions. Sparse
+	// restore iterates only these, never 0..ChunkCount: positions no layer ever
+	// set are logically zero and left untouched on the target (which must be
+	// zeroed -- always true for a freshly provisioned volume). This bounds the
+	// loop to the change/allocation and removes the write-1.5TB-of-zeros penalty.
+	seen := make(map[int64]struct{})
+	positions := make([]int64, 0)
+	for _, rec := range recipes {
+		for _, i := range rec.Touched() {
+			if _, ok := seen[i]; !ok {
+				seen[i] = struct{}{}
+				positions = append(positions, i)
+			}
+		}
+	}
+	sort.Slice(positions, func(a, b int) bool { return positions[a] < positions[b] })
+	log.Info("cas: restore footprint", "positions", len(positions), "gridChunks", grid.ChunkCount,
+		"zeroTarget", cfg.ZeroTarget)
+
 	var chunksWritten, zeroChunks, bytesWritten int64
-	for i := int64(0); i < grid.ChunkCount; i++ {
+	for _, i := range positions {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -119,13 +139,11 @@ func Restore(ctx context.Context, cfg RestoreConfig) (*RestoreResult, error) {
 		})
 
 		// Compose: topmost non-HOLE entry wins.
-		resolved := false
 		for k := len(recipes) - 1; k >= 0; k-- {
 			t, h := recipes[k].At(i)
 			if t == ChunkHole {
 				continue
 			}
-			resolved = true
 			if t == ChunkData {
 				loc, ok := ix.Get(h)
 				if !ok {
@@ -144,7 +162,7 @@ func Restore(ctx context.Context, cfg RestoreConfig) (*RestoreResult, error) {
 				}
 				chunksWritten++
 				bytesWritten += length
-			} else { // ChunkZero -- overrides parent with zeros
+			} else { // ChunkZero -- overrides an ancestor's data with zeros
 				if cfg.ZeroTarget {
 					if _, err := dev.WriteAt(zeros[:length], off); err != nil {
 						return nil, fmt.Errorf("cas: zero device at %d: %w", off, err)
@@ -153,12 +171,6 @@ func Restore(ctx context.Context, cfg RestoreConfig) (*RestoreResult, error) {
 				zeroChunks++
 			}
 			break
-		}
-		if !resolved && cfg.ZeroTarget {
-			// No layer touched this position (a full base has none): write zeros.
-			if _, err := dev.WriteAt(zeros[:length], off); err != nil {
-				return nil, fmt.Errorf("cas: zero device at %d: %w", off, err)
-			}
 		}
 	}
 
